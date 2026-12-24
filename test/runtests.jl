@@ -65,6 +65,74 @@ end
   @test LinkTuneReq().candidates == 3
 end
 
+const ip = "127.0.0.1"
+
+# a node that accepts connections but never answers
+function silentnode()
+  server = Sockets.listen(Sockets.getaddrinfo(ip), 0)
+  @async while isopen(server)
+    conn = try Sockets.accept(server) catch; break end
+    @async try
+      while !eof(conn)
+        readline(conn)
+      end
+    catch
+    end
+  end
+  server
+end
+
+# exception thrown by f(), or nothing
+function thrown(f)
+  try
+    f()
+    nothing
+  catch ex
+    ex
+  end
+end
+
+@testset "silent node" begin
+  server = silentnode()
+  port = Int(Sockets.getsockname(server)[2])
+  s = UnetSocket(ip, port; request_timeout=300, directory_timeout=300)
+  @test s.request_timeout == 300
+  @test_throws FjageTimeoutError s.localaddress
+  @test_throws FjageTimeoutError s.serviceprovider
+  @test_throws FjageTimeoutError host(s, "B")
+  @test_throws FjageTimeoutError agentforservice(s, Services.PHYSICAL)
+  @test_throws FjageTimeoutError agentsforservice(s, Services.DATAGRAM)
+  @test agent(s, "phy") isa AgentID
+  @test_throws FjageTimeoutError send(s, [1,2,3], 31)
+  @test send(s, [1,2,3]) === false
+  s.serviceprovider = AgentID("phy")
+  @test send(s, [1,2,3], 31) === false
+  s.timeout = 300
+  @test receive(s) === nothing
+  s.timeout = BLOCKING
+  pending = @async thrown(() -> receive(s))
+  sleep(0.5)
+  @test !istaskdone(pending)
+  close(s)
+  @test timedwait(() -> istaskdone(pending), 5) === :ok
+  @test fetch(pending) isa GatewayClosedError
+  @test isclosed(s)
+  @test s.gateway isa Fjage.Gateway
+  @test_throws GatewayClosedError send(s, [1,2,3], 31)
+  s.sendmode = NON_BLOCKING
+  @test_throws GatewayClosedError send(s, [1,2,3], 31)
+  s.serviceprovider = nothing
+  @test_throws GatewayClosedError send(s, [1,2,3], 31)
+  @test_throws GatewayClosedError receive(s)
+  @test_throws GatewayClosedError host(s, "B")
+  @test_throws GatewayClosedError s.localaddress
+  @test_throws GatewayClosedError agentforservice(s, Services.PHYSICAL)
+  close(s)
+  @test isclosed(s)
+  close(server)
+  @test_throws ConnectionFailedError UnetSocket(ip, port)
+end
+
 # tests that need a 2-node simulation, from a built UnetStack distribution
 # pointed to by the UNET_HOME environment variable
 
@@ -77,8 +145,6 @@ end
 
 println("Starting 2-node simulation from $(unethome)...")
 run(`bash sim.sh start $unethome`)
-
-const ip = "127.0.0.1"
 
 function waitforport(port; timeout=30)
   t0 = time()
@@ -126,6 +192,7 @@ try
   @testset "socket" begin
     s = UnetSocket(ip, 1101)
     @test s.localaddress == 232
+    @test (@inferred UnetSockets._localaddress(s)) == 232
     @test host(s, "A") == 232
     @test host(s, "B") == 31
     @test !isclosed(s)
@@ -140,7 +207,57 @@ try
     shell = agentforservice(gw, Services.SHELL)
     @test shell isa AgentID
     @test shell.language == "Groovy"
+    @test get(shell, "language") == "Groovy"
+    @test_throws ParameterUnavailableError get(shell, "bogus")
     close(s)
+  end
+
+  @testset "low-level access" begin
+    s1 = UnetSocket(ip, 1101)
+    s2 = UnetSocket(ip, 1102)
+    phy1 = agentforservice(s1, Services.PHYSICAL)
+    phy2 = agentforservice(s2, Services.PHYSICAL)
+    @test get(phy1, "MTU", Int) == phy1.MTU
+    n = phy1[2].frameLength
+    @test set!(phy1, "frameLength", n; index=2) == n
+    subscribe(s2.gateway, phy2)
+    transmitted = send(phy1, TxFrameReq(to=31, data=UInt8[1,2,3])) do c
+      rsp = receive(c, BareMessage, 1000)
+      rsp === nothing && return false
+      rsp.performative == Performative.AGREE || return false
+      receive(c, TxFrameNtf, 10000) !== nothing
+    end
+    @test fetch(transmitted)
+    ntf = receive(s2.gateway, RxFrameNtf, 10000)
+    @test ntf isa RxFrameNtf
+    @test ntf.data == [1,2,3]
+    arp = agentforservice(s1, Services.ADDRESS_RESOLUTION)
+    lookups = [request(rsp -> rsp.address, arp, AddressResolutionReq(name=n)) for n ∈ ["A", "B"]]
+    @test fetch.(lookups) == [232, 31]
+    close(s1)
+    close(s2)
+  end
+
+  @testset "tasks" begin
+    s1 = UnetSocket(ip, 1101)
+    s2 = UnetSocket(ip, 1102)
+    @test bind(s2, Protocol.USER)
+    s2.timeout = 10000
+    pending = @async receive(s2)
+    sleep(0.5)
+    @test s2.localaddress == 31
+    @test send(s1, [1,2,3], 31, Protocol.USER)
+    ntf = fetch(pending)
+    @test ntf isa DatagramNtf
+    @test ntf.data == [1,2,3]
+    s2.timeout = BLOCKING
+    pending = @async thrown(() -> receive(s2))
+    sleep(0.5)
+    close(s2)
+    @test timedwait(() -> istaskdone(pending), 5) === :ok
+    @test fetch(pending) isa GatewayClosedError
+    @test_throws GatewayClosedError send(s2, [1,2,3], 232)
+    close(s1)
   end
 
   @testset "agents" begin
@@ -159,6 +276,10 @@ try
   @testset "attributes" begin
     s = UnetSocket(ip, 1101)
     @test s.sendmode == SEMI_BLOCKING
+    @test s.request_timeout == 5000
+    s.request_timeout = 2000
+    @test s.request_timeout == 2000
+    @test :request_timeout ∈ propertynames(s)
     @test isnan(s.ttl)
     @test s.priority === Priority.NORMAL
     @test s.robustness === Robustness.NORMAL

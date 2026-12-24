@@ -54,6 +54,16 @@ isclosed(sock)          # true
 ```
 A node accepts only a limited number of simultaneous connections, so always close
 sockets when done with them. After `close()`, the socket can no longer be used.
+`UnetSocket()` throws a `ConnectionFailedError` if it cannot connect to the node.
+
+The socket waits up to 5 seconds for the node to respond to its own requests, such as a
+request to send a datagram or to resolve a node name. A slow link to the node may need
+longer:
+```julia
+sock = UnetSocket("localhost", 1101; request_timeout=10000)
+```
+Other keyword arguments are passed to the underlying fjåge gateway (see Gateway and
+low-level access below).
 
 ## Protocol numbers, bind and connect
 
@@ -82,8 +92,8 @@ sock.remoteaddress          # address of node B
 sock.remoteprotocol         # 32
 disconnect(sock)            # clear the default destination
 ```
-`host(sock, name)` resolves a node name to its address, and `sock.localaddress` gives
-the address of the local node.
+`host(sock, name)` resolves a node name to its address, or returns `nothing` if the
+name cannot be resolved. `sock.localaddress` gives the address of the local node.
 
 ## Sending datagrams
 
@@ -94,8 +104,10 @@ send(sock, data, to)             # to address `to`, using the default protocol
 send(sock, data, to, protocol)   # to address `to`, using the given protocol
 ```
 `send` returns `true` if the datagram was accepted (and, depending on the send mode and
-reliability, transmitted or delivered), or `false` on failure. The first form requires
-the socket to be connected, and returns `false` otherwise.
+reliability, transmitted or delivered), or `false` if it could not be sent, for example
+because the node did not accept it. The first form requires the socket to be connected,
+and returns `false` otherwise. A failure of the socket itself, such as a closed socket,
+throws an error (see Errors below).
 
 The agent that carries the datagram is chosen automatically: the socket picks the
 highest-level datagram service provider available (remote, then transport, routing,
@@ -126,13 +138,15 @@ be acknowledged (or to fail) before returning.
 ### Socket attributes
 
 Socket attributes are read and set as properties. `timeout` controls datagram
-reception and `serviceprovider` selects the agent used for sending; the others carry
-quality-of-service and metadata attributes that mirror those on a `DatagramReq`, and
+reception, `request_timeout` controls how long the socket waits for the node to
+respond to its own requests, and `serviceprovider` selects the agent used for sending;
+the others carry quality-of-service and metadata attributes that mirror those on a `DatagramReq`, and
 apply to all subsequent `send` calls:
 
 | Property          | Type                   | Default          | Description                                    |
 |:------------------|:-----------------------|:-----------------|:-----------------------------------------------|
 | `timeout`         | `Int`                  | `BLOCKING`       | receive timeout in milliseconds                |
+| `request_timeout` | `Int`                  | `5000`           | timeout for the socket's requests to the node  |
 | `sendmode`        | `Int`                  | `SEMI_BLOCKING`  | send mode (see above)                          |
 | `serviceprovider` | `AgentID` or `nothing` | `nothing` (auto) | agent used for sending datagrams               |
 | `ttl`             | `Float32`              | `NaN32` (unset)  | time-to-live in seconds                        |
@@ -188,9 +202,36 @@ end
 The `timeout` attribute is in milliseconds: `BLOCKING` (-1) blocks forever (the
 default), and `NON_BLOCKING` (0) returns immediately if no datagram is available.
 
-A blocking `receive` running in another task can be interrupted:
+A socket may be used from several tasks at the same time, for example to receive in
+one task while sending from another. A blocking `receive` running in another task can
+be interrupted:
 ```julia
 cancel(sock)                # causes the pending receive() to return nothing
+```
+Closing the socket also ends a pending `receive`, which then throws a
+`GatewayClosedError`.
+
+## Errors
+
+Functions return `nothing` or `false` for outcomes that are expected in a working
+system: a receive timeout, a node name that cannot be resolved, a service that no
+agent provides, or a datagram that could not be sent. A failure of the socket itself
+throws an error instead:
+
+| Error                   | Cause                                                   |
+|:------------------------|:--------------------------------------------------------|
+| `ConnectionFailedError` | `UnetSocket()` could not connect to the node            |
+| `FjageTimeoutError`     | the node did not respond                                |
+| `GatewayClosedError`    | the socket is closed, or was closed during the call     |
+
+All of them are subtypes of `FjageError`, so a single `catch` clause can handle them:
+```julia
+try
+  addr = sock.localaddress
+catch ex
+  ex isa FjageError || rethrow()
+  @warn "Unable to get the local address" ex
+end
 ```
 
 ## Gateway and low-level access
@@ -207,10 +248,73 @@ phy.MTU                                        # read a parameter
 phy[2].frameLength = 64                        # set an indexed parameter
 subscribe(gw, phy)                             # subscribe to the agent's notifications
 ntf = receive(gw, 10000)                       # receive any message, waiting up to 10 s
+ntf = receive(gw, RxFrameNtf, 10000)           # receive only messages of one type
 ```
 `agent(sock, name)` returns a named agent, and `agentsforservice(sock, svc)` all agents
-providing a service. See the [Fjage.jl](https://github.com/org-arl/Fjage.jl)
-documentation for the full gateway API.
+providing a service. `agentforservice` returns `nothing` if no agent provides the
+service.
+
+### Parameters
+
+The property notation is a shorthand that suits interactive use. Reading a parameter
+gives `nothing` if it cannot be read, and setting one logs a warning if it cannot be
+set. The `get` and `set!` functions do the same work but throw on failure, and can
+return a value of a known type:
+```julia
+get(phy, "MTU")                             # read a parameter
+get(phy, "MTU", Int)                        # read it as an Int
+set!(phy, "frameLength", 64; index=2)       # set an indexed parameter
+```
+`set!` returns the value reported by the agent, which may differ from the one
+requested.
+
+### Requests
+
+`request` sends a message to an agent and waits for the reply:
+```julia
+arp = agentforservice(sock, Services.ADDRESS_RESOLUTION)
+rsp = request(arp, AddressResolutionReq(name="B"))
+rsp = request(arp, AddressResolutionReq(name="B"), AddressResolutionRsp, 1000)
+```
+The first call returns any reply, or `nothing` on timeout. The second waits for a
+reply of the given type, so the type of the result is known.
+
+Requests and parameter access through the gateway wait up to 1 second, and lookups of
+agents and services up to 6 seconds, unless a timeout in milliseconds is given. These
+defaults can be set when opening the socket, and are separate from the socket's
+`request_timeout`:
+```julia
+sock = UnetSocket("localhost", 1101; timeout=2000, directory_timeout=10000)
+```
+
+A request with a `do` block does not wait. It returns a task at once, and the block is
+called later with the reply. This makes it easy to send several requests and collect
+the replies:
+```julia
+tasks = [request(rsp -> rsp.address, arp, AddressResolutionReq(name=n)) for n in ["A", "B"]]
+addresses = fetch.(tasks)
+```
+
+Some requests get several replies, such as an agreement followed by a notification
+when the work is done. A `send` with a `do` block reads them one at a time. This
+example transmits a frame through the physical layer, and waits until it has been
+transmitted:
+```julia
+task = send(phy, TxFrameReq(to=31, data=UInt8[1,2,3])) do c
+  rsp = receive(c, BareMessage, 1000)
+  rsp === nothing && return false
+  rsp.performative == Performative.AGREE || return false
+  receive(c, TxFrameNtf, 10000) !== nothing
+end
+fetch(task)                                 # true once the frame is transmitted
+```
+For plain datagrams this is not needed: `send(sock, data, to)` with
+`sock.sendmode = BLOCKING` waits for transmission. An error thrown inside a block
+fails its task, and is seen only when the task is fetched, so either `fetch` the task
+or wrap the call in `errormonitor()`.
+
+See the [Fjage.jl](https://github.com/org-arl/Fjage.jl) documentation for the full
+gateway API.
 
 ## Constants
 

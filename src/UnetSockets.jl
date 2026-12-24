@@ -18,7 +18,7 @@ function __init__()
   Fjage.registermessages()
 end
 
-# timeout for request-response interactions with the stack
+# default timeout for the socket's own request-response interactions with the stack
 const REQUEST_TIMEOUT = 5000
 
 """
@@ -125,9 +125,16 @@ module ReservationStatus
 end
 
 """
-    sock = UnetSocket(host, port)
+    sock = UnetSocket(host, port; request_timeout=5000, kwargs...)
 
-Open a new UnetSocket via TCP/IP to communicate with UnetStack.
+Open a new UnetSocket via TCP/IP to communicate with UnetStack. Throws
+`ConnectionFailedError` if the connection cannot be made.
+
+`request_timeout` is the time in milliseconds that the socket waits for the node
+to respond to its own requests, such as a request to send a datagram or to
+resolve a node name. Other keyword arguments are passed to the fjåge `Gateway`.
+Of these, `timeout` and `directory_timeout` set the default timeouts for
+low-level access through the gateway.
 
 In addition to the socket API functions, a socket carries a set of attributes,
 read and set as properties. `timeout` controls datagram reception,
@@ -137,6 +144,7 @@ applied to all datagrams sent using the socket:
 | Property           | Type                    | Default          | Description                                        |
 |:-------------------|:------------------------|:-----------------|:---------------------------------------------------|
 | `timeout`          | `Int`                   | `BLOCKING`       | receive timeout in milliseconds                    |
+| `request_timeout`  | `Int`                   | `5000`           | timeout for the socket's requests to the node      |
 | `sendmode`         | `Int`                   | `SEMI_BLOCKING`  | `NON_BLOCKING`, `SEMI_BLOCKING` or `BLOCKING`      |
 | `serviceprovider`  | `AgentID` or `nothing`  | `nothing` (auto) | agent used for sending datagrams                   |
 | `ttl`              | `Float32`               | `NaN32` (unset)  | time-to-live in seconds                            |
@@ -161,6 +169,15 @@ access), `localaddress` (the local node address), and the socket state
 (`sock.sendMode`, `sock.serviceProvider`, `sock.mimeType`, ...) are accepted
 as aliases.
 
+Functions return `nothing` or `false` for outcomes that are expected in a
+working system, such as a receive timeout, an unknown node name or a datagram
+that could not be sent. Failures of the socket itself throw a `FjageError`:
+`FjageTimeoutError` if the node does not respond, and `GatewayClosedError` if
+the socket is closed.
+
+A socket may be used from several tasks at the same time, for example to
+receive in one task and send from another.
+
 Example:
 ```julia
 sock = UnetSocket("localhost", 1100)
@@ -171,7 +188,8 @@ send(sock, "hello!", 31, Protocol.USER)
 ```
 """
 mutable struct UnetSocket
-  gw::Union{Gateway, Nothing}
+  gw::Gateway
+  closed::Bool
   localprotocol::Int
   remoteaddress::Int
   remoteprotocol::Int
@@ -188,11 +206,13 @@ mutable struct UnetSocket
   messageclass::Union{String, Nothing}
   remoterecipient::Union{String, Nothing}
   mailbox::Union{String, Nothing}
-  function UnetSocket(host::String, port::Integer)
-    sock = new(Gateway(host, port), -1, -1, 0, -1, nothing, false,
+  request_timeout::Int
+  function UnetSocket(host::String, port::Integer; request_timeout=REQUEST_TIMEOUT, kwargs...)
+    gw = Gateway(host, port; kwargs...)
+    sock = new(gw, false, -1, -1, 0, -1, nothing, false,
                SEMI_BLOCKING, NaN32, Priority.NORMAL, Robustness.NORMAL,
-               nothing, nothing, nothing, nothing, nothing, nothing)
-    subscribe(getfield(sock, :gw), topic(Topics.DATAGRAM))
+               nothing, nothing, nothing, nothing, nothing, nothing, request_timeout)
+    subscribe(gw, topic(Topics.DATAGRAM))
     return sock
   end
 end
@@ -244,18 +264,22 @@ function Base.getproperty(sock::UnetSocket, p::Symbol)
 end
 
 Base.propertynames(::UnetSocket) = (:gateway, :localaddress, :localprotocol, :remoteaddress,
-  :remoteprotocol, :timeout, :sendmode, :serviceprovider, :ttl, :priority, :robustness,
+  :remoteprotocol, :timeout, :request_timeout, :sendmode, :serviceprovider, :ttl, :priority, :robustness,
   :reliability, :route, :mimetype, :messageclass, :remoterecipient, :mailbox)
 
-"Close the socket."
+"""
+Close the socket. A `receive()` that is waiting on the socket throws
+`GatewayClosedError`. Use `cancel()` to end it quietly before closing.
+"""
 function close(sock::UnetSocket)
   Base.close(sock.gw)
-  sock.gw = nothing
+  sock.closed = true
+  nothing
 end
 
-"Checks if a socket is closed."
+"Checks if a socket has been closed using `close()`."
 function isclosed(sock::UnetSocket)
-  return sock.gw === nothing
+  return sock.closed
 end
 
 """
@@ -312,19 +336,14 @@ end
 
 # local node address, backing the read-only localaddress property
 function _localaddress(sock::UnetSocket)
-  sock.gw === nothing && return -1
   nodeinfo = agentforservice(sock.gw, Services.NODE_INFO)
-  nodeinfo === nothing && return -1
-  req = ParameterReq(recipient=nodeinfo, param="address")
-  rsp = request(sock.gw, req, REQUEST_TIMEOUT)
-  rsp === nothing && return -1
-  return rsp.value
+  nodeinfo === nothing && throw(ParameterUnavailableError("no node information agent"))
+  return get(nodeinfo, "address", Int; timeout=sock.request_timeout)
 end
 
 # service provider used for sending datagrams, backing the serviceprovider
 # property; resolved automatically if not set explicitly
 function _serviceprovider(sock::UnetSocket)
-  sock.gw === nothing && return nothing
   if sock.provider === nothing
     providers = agentsforservice(sock.gw, Services.DATAGRAM)
     isempty(providers) && return nothing
@@ -373,7 +392,15 @@ function _sendto(sock::UnetSocket, data, to::Integer, protocol::Integer)
   return send(sock, req)
 end
 
-"Transmits a datagram to the default node address using the default protocol."
+"""
+Transmits a datagram to the default node address using the default protocol.
+
+Returns `true` if the datagram was accepted (and, depending on the send mode and
+reliability, transmitted or delivered), and `false` if it could not be sent, for
+example if the socket is not connected or the node did not accept it. Throws
+`GatewayClosedError` if the socket is closed, and `FjageTimeoutError` if the node
+does not respond when looking for an agent to send the datagram.
+"""
 function Fjage.send(sock::UnetSocket, data)
   sock.remoteaddress < 0 && return false
   return _sendto(sock, data, sock.remoteaddress, sock.remoteprotocol)
@@ -397,7 +424,6 @@ end
 # transmits a datagram request over the socket, honoring the socket's send
 # mode; prefer setting socket attributes and using send(sock, data, ...)
 function Fjage.send(sock::UnetSocket, req::Message)
-  sock.gw === nothing && return false
   req isa DatagramReq || return false
   protocol = req.protocol
   (protocol == Protocol.DATA || (protocol >= Protocol.USER && protocol <= Protocol.MAX)) || return false
@@ -405,9 +431,12 @@ function Fjage.send(sock::UnetSocket, req::Message)
   provider === nothing && return false
   # unlike the Java API, an explicitly set recipient is respected here
   req.recipient === nothing && (req.recipient = provider)
-  sock.sendmode == NON_BLOCKING && return send(sock.gw, req)
+  if sock.sendmode == NON_BLOCKING
+    send(sock.gw, req) || throw(GatewayClosedError("gateway is closed"))
+    return true
+  end
   waitfortx = req.reliability === true
-  rsp = request(sock.gw, req, REQUEST_TIMEOUT)
+  rsp = request(sock.gw, req, sock.request_timeout)
   rsp === nothing && return false
   rsp.performative == Performative.AGREE || return false
   sock.sendmode == SEMI_BLOCKING && !waitfortx && return true
@@ -421,10 +450,10 @@ socket is unbound, then datagrams with all unreserved protocols are received. An
 broadcast datagrams are also received.
 
 This call blocks until a datagram is available, the socket timeout is reached,
-or until cancel() is called.
+or until cancel() is called. Returns `nothing` on timeout or cancellation.
+Throws `GatewayClosedError` if the socket is closed, or is closed while waiting.
 """
 function Fjage.receive(sock::UnetSocket)
-  sock.gw === nothing && return nothing
   timeout = sock.timeout
   deadline = timeout > 0 ? now() + Millisecond(timeout) : nothing
   sock.waiting = true
@@ -439,10 +468,7 @@ function Fjage.receive(sock::UnetSocket)
       ntf === nothing && return nothing
       p = ntf.protocol
       if p == Protocol.DATA || p >= Protocol.USER
-        if sock.localprotocol < 0 || sock.localprotocol == p
-          ntf.data === nothing || (ntf.data = reinterpret(UInt8, ntf.data))
-          return ntf
-        end
+        (sock.localprotocol < 0 || sock.localprotocol == p) && return ntf
       elseif p == -1    # sentinel injected by cancel()
         return nothing
       end
@@ -454,56 +480,33 @@ end
 
 "Cancels an ongoing blocking receive()."
 function cancel(sock::UnetSocket)
-  if sock.waiting && sock.gw !== nothing
-    send(sock.gw, DatagramNtf(recipient=AgentID(sock.gw), protocol=-1))
-  end
+  sock.waiting && send(sock.gw, DatagramNtf(recipient=AgentID(sock.gw), protocol=-1))
   nothing
 end
 
-"Gets an AgentID providing a specified service for low-level access to UnetStack."
-function Fjage.agentforservice(sock::UnetSocket, svc::String)
-  if sock.gw === nothing
-    return nothing
-  else
-    return agentforservice(sock.gw, svc)
-  end
-end
+"""
+Gets an AgentID providing a specified service for low-level access to UnetStack.
+Returns `nothing` if no agent provides the service.
+"""
+Fjage.agentforservice(sock::UnetSocket, svc::String) = agentforservice(sock.gw, svc)
 
 "Gets a list of AgentIDs providing a specified service for low-level access to UnetStack."
-function Fjage.agentsforservice(sock::UnetSocket, svc::String)
-  if sock.gw === nothing
-    return []
-  else
-    return agentsforservice(sock.gw, svc)
-  end
-end
+Fjage.agentsforservice(sock::UnetSocket, svc::String) = agentsforservice(sock.gw, svc)
 
 "Gets a named AgentID for low-level access to UnetStack."
-function Fjage.agent(sock::UnetSocket, name::String)
-  if sock.gw === nothing
-    return nothing
-  else
-    return agent(sock.gw, name)
-  end
-end
+Fjage.agent(sock::UnetSocket, name::String) = agent(sock.gw, name)
 
 """
     address = host(sock, name)
 
-Resolve node name to node address.
+Resolve node name to node address. Returns `nothing` if the name cannot be resolved.
 """
 function host(sock::UnetSocket, name::String)
-  if sock.gw === nothing
-    return nothing
-  end
   arp = agentforservice(sock.gw, Services.ADDRESS_RESOLUTION)
-  if arp === nothing
-    return nothing
-  end
-  rsp = request(sock.gw, AddressResolutionReq(recipient=arp, name=name), REQUEST_TIMEOUT)
-  if rsp === nothing || !(rsp isa AddressResolutionRsp)
-    return nothing
-  end
+  arp === nothing && return nothing
+  rsp = request(sock.gw, AddressResolutionReq(recipient=arp, name=name), sock.request_timeout)
+  rsp === nothing && throw(FjageTimeoutError("no response from $(arp.name)"))
+  rsp isa AddressResolutionRsp || return nothing
   return rsp.address
 end
 
