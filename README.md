@@ -105,9 +105,9 @@ send(sock, data, to, protocol)   # to address `to`, using the given protocol
 ```
 `send` returns `true` if the datagram was accepted (and, depending on the send mode and
 reliability, transmitted or delivered), or `false` if it could not be sent, for example
-because the node did not accept it. The first form requires the socket to be connected,
-and returns `false` otherwise. A failure of the socket itself, such as a closed socket,
-throws an error (see Errors below).
+because the node refused it or failed to deliver it. The first form requires the socket
+to be connected, and returns `false` otherwise. A failure of the socket itself, such as
+a closed socket or a node that does not respond, throws an error (see Errors below).
 
 The agent that carries the datagram is chosen automatically: the socket picks the
 highest-level datagram service provider available (remote, then transport, routing,
@@ -203,8 +203,9 @@ The `timeout` attribute is in milliseconds: `BLOCKING` (-1) blocks forever (the
 default), and `NON_BLOCKING` (0) returns immediately if no datagram is available.
 
 A socket may be used from several tasks at the same time, for example to receive in
-one task while sending from another. A blocking `receive` running in another task can
-be interrupted:
+one task while sending from another. Only one task may wait in `receive` on a socket at
+a time. To receive in several tasks, open a socket for each. A blocking `receive`
+running in another task can be interrupted:
 ```julia
 cancel(sock)                # causes the pending receive() to return nothing
 ```
@@ -215,7 +216,7 @@ Closing the socket also ends a pending `receive`, which then throws a
 
 Functions return `nothing` or `false` for outcomes that are expected in a working
 system: a receive timeout, a node name that cannot be resolved, a service that no
-agent provides, or a datagram that could not be sent. A failure of the socket itself
+agent provides, or a datagram that the node refused or failed to deliver. A failure of the socket itself
 throws an error instead:
 
 | Error                   | Cause                                                   |
