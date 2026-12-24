@@ -20,3 +20,16 @@ function Base.setproperty!(msg::BasebandSignal, p::Symbol, v::AbstractVecOrMat)
   end
   setfield!(msg, p, v)
 end
+
+# called by the keyword constructor when a signal is given; the signal is assigned
+# as a property so that it is flattened and the number of channels is set
+function TxBasebandSignalReq(txStartTime, wakeup, powerLevel, signal::AbstractVecOrMat, fc, args...)
+  eltype(signal) <: Complex && fc == 0 && error("fc must be non-zero for complex (baseband) signals")
+  if eltype(signal) <: Real
+    fc > 0 && error("fc must be zero for real (passband) signals")
+    fc = 0f0
+  end
+  msg = TxBasebandSignalReq(txStartTime, wakeup, powerLevel, nothing, fc, args...)
+  msg.signal = signal
+  msg
+end

@@ -1,7 +1,4 @@
-# This file is largely generated automatically from the Unet message definitions
-# (see unet/unet-julia/xmsg.sh, which produces unet-julia/Unet/src/messages.jl).
-# However, there is some customization (see comments marked as "manual editing"),
-# and so updating it will involve a careful merge.
+# this is an automatically generated file, do not edit
 
 import Fjage
 
@@ -137,23 +134,6 @@ Fjage.@message "org.arl.unet.bb.TxBasebandSignalReq" :REQUEST struct TxBasebandS
   fs::Float32 = -1.0
   channels::Int32 = 1
   preamble::Int32 = 0
-  ### begin manual editing
-  function TxBasebandSignalReq(txStartTime, wakeup, powerLevel, signal::AbstractVecOrMat, fc, fs, channels, preamble, messageID, performative, sender, recipient, inReplyTo, sentAt)
-    eltype(signal) <: Complex && fc == 0 && error("fc must be non-zero for complex (baseband) signals")
-    if eltype(signal) <: Real
-      fc > 0 && error("fc must be zero for real (passband) signals")
-      fc = 0f0
-    end
-    channels = size(signal, 2)
-    msg = new(txStartTime, wakeup, powerLevel, nothing, fc, fs, channels, preamble, messageID, performative, sender, recipient, inReplyTo, sentAt)
-    msg.signal = signal
-    msg
-  end
-  # no signal: transmit only the preamble
-  function TxBasebandSignalReq(txStartTime, wakeup, powerLevel, signal::Nothing, fc, fs, channels, preamble, messageID, performative, sender, recipient, inReplyTo, sentAt)
-    new(txStartTime, wakeup, powerLevel, nothing, fc, fs, channels, preamble, messageID, performative, sender, recipient, inReplyTo, sentAt)
-  end
-  ### end manual editing
 end
 
 export RecordBasebandSignalReq
@@ -347,9 +327,19 @@ Fjage.@message "org.arl.unet.mac.ReservationCancelReq" :REQUEST struct Reservati
   id::Union{String,Nothing} = nothing
 end
 
+export ProbeReq
+Fjage.@message "org.arl.unet.link.ProbeReq" :REQUEST struct ProbeReq <: UnetMessage
+  to::Int32 = -1
+  delay::Int32 = 0
+  powerLevel::Union{Int32,Nothing} = nothing
+end
+
 export LinkTuneReq
 Fjage.@message "org.arl.unet.link.LinkTuneReq" :REQUEST struct LinkTuneReq <: UnetMessage
   to::Int32 = -1
+  inbound::Bool = false
+  candidates::Int32 = 3
+  frames::Int32 = 0
 end
 
 export LinkSchemeReq
@@ -358,6 +348,13 @@ Fjage.@message "org.arl.unet.link.LinkSchemeReq" :REQUEST struct LinkSchemeReq <
   schemeCode::Union{String,Nothing} = nothing
   powerLevel::Union{Int32,Nothing} = nothing
   test::Int32 = 0
+  rxOnly::Bool = false
+end
+
+export PredictPerformanceReq
+Fjage.@message "org.arl.unet.link.PredictPerformanceReq" :REQUEST struct PredictPerformanceReq <: UnetMessage
+  to::Int32 = -1
+  schemeCode::Union{String,Nothing} = nothing
 end
 
 export CancelReq
@@ -732,11 +729,31 @@ Fjage.@message "org.arl.unet.mac.ReservationNtf" :INFORM struct ReservationNtf <
   startTime::Union{Int64,Nothing} = nothing
 end
 
+export PredictPerformanceNtf
+Fjage.@message "org.arl.unet.link.PredictPerformanceNtf" :INFORM struct PredictPerformanceNtf <: UnetMessage
+  to::Int32 = 0
+  schemeCode::Union{String,Nothing} = nothing
+  ber::Float64 = NaN
+  berSigma::Float64 = NaN
+  valid::Bool = false
+  age::Float64 = NaN
+  fec::Union{String,Nothing} = nothing
+  fecOk::Bool = false
+end
+
+export LinkActivityNtf
+Fjage.@message "org.arl.unet.link.LinkActivityNtf" :INFORM struct LinkActivityNtf <: UnetMessage
+  peer::Int32 = -1
+  activity::Union{Symbol,Nothing} = nothing
+  duration::Float32 = 0.0
+end
+
 export LinkSchemeNtf
 Fjage.@message "org.arl.unet.link.LinkSchemeNtf" :INFORM struct LinkSchemeNtf <: UnetMessage
   to::Int32 = 0
   schemeCode::Union{String,Nothing} = nothing
   powerLevel::Union{Int32,Nothing} = nothing
+  type::Int32 = 2
 end
 
 export LinkPerformanceNtf
