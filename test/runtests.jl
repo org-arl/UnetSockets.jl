@@ -51,6 +51,18 @@ end
   tx = TxBasebandSignalReq(preamble=1, signal=zeros(ComplexF32, 16))
   @test size(tx.signal) == (16, 1)
   @test haskey(UnetSockets.Fjage._prepare(tx)[2], :signal)
+  tx = TxBasebandSignalReq(signal=zeros(ComplexF64, 16, 2), fc=24000)
+  @test size(tx.signal) == (16, 2)
+  @test tx.channels == 2
+  @test eltype(tx.signal) == ComplexF32
+  tx = TxBasebandSignalReq(signal=zeros(16))
+  @test eltype(tx.signal) == Float32
+  @test tx.fc == 0
+  @test_throws ErrorException TxBasebandSignalReq(signal=zeros(16), fc=24000)
+  @test_throws ErrorException TxBasebandSignalReq(signal=zeros(ComplexF32, 16), fc=0)
+  @test isempty(Test.detect_ambiguities(UnetSockets))
+  @test ProbeReq(to=31).to == 31
+  @test LinkTuneReq().candidates == 3
 end
 
 # tests that need a 2-node simulation, from a built UnetStack distribution
