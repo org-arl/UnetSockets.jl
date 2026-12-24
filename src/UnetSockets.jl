@@ -176,7 +176,8 @@ that could not be sent. Failures of the socket itself throw a `FjageError`:
 the socket is closed.
 
 A socket may be used from several tasks at the same time, for example to
-receive in one task and send from another.
+receive in one task and send from another. Only one task may wait in `receive()`
+on a socket at a time.
 
 Example:
 ```julia
@@ -397,9 +398,9 @@ Transmits a datagram to the default node address using the default protocol.
 
 Returns `true` if the datagram was accepted (and, depending on the send mode and
 reliability, transmitted or delivered), and `false` if it could not be sent, for
-example if the socket is not connected or the node did not accept it. Throws
-`GatewayClosedError` if the socket is closed, and `FjageTimeoutError` if the node
-does not respond when looking for an agent to send the datagram.
+example if the socket is not connected, or the node refused it or failed to
+deliver it. Throws `GatewayClosedError` if the socket is closed, and
+`FjageTimeoutError` if the node does not respond.
 """
 function Fjage.send(sock::UnetSocket, data)
   sock.remoteaddress < 0 && return false
@@ -437,7 +438,7 @@ function Fjage.send(sock::UnetSocket, req::Message)
   end
   waitfortx = req.reliability === true
   rsp = request(sock.gw, req, sock.request_timeout)
-  rsp === nothing && return false
+  rsp === nothing && throw(FjageTimeoutError("no response from $(req.recipient.name)"))
   rsp.performative == Performative.AGREE || return false
   sock.sendmode == SEMI_BLOCKING && !waitfortx && return true
   ntf = receive(sock.gw, req, BLOCKING)
@@ -452,6 +453,9 @@ broadcast datagrams are also received.
 This call blocks until a datagram is available, the socket timeout is reached,
 or until cancel() is called. Returns `nothing` on timeout or cancellation.
 Throws `GatewayClosedError` if the socket is closed, or is closed while waiting.
+
+Only one task may wait in `receive()` on a socket at a time. To receive in
+several tasks, open a socket for each.
 """
 function Fjage.receive(sock::UnetSocket)
   timeout = sock.timeout

@@ -106,7 +106,12 @@ end
   @test_throws FjageTimeoutError send(s, [1,2,3], 31)
   @test send(s, [1,2,3]) === false
   s.serviceprovider = AgentID("phy")
-  @test send(s, [1,2,3], 31) === false
+  @test_throws FjageTimeoutError send(s, [1,2,3], 31)
+  s.sendmode = BLOCKING
+  @test_throws FjageTimeoutError send(s, [1,2,3], 31)
+  s.sendmode = NON_BLOCKING
+  @test send(s, [1,2,3], 31)
+  s.sendmode = SEMI_BLOCKING
   s.timeout = 300
   @test receive(s) === nothing
   s.timeout = BLOCKING
