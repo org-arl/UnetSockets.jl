@@ -1,8 +1,11 @@
 name: CI
 on: [push, pull_request]
+env:
+  UNET_URL: https://unetstack.net/downloads/unet-community-7.0.0.tgz
 jobs:
   build:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       matrix:
         julia-version: ['1.10', '1']
@@ -12,9 +15,18 @@ jobs:
     - uses: julia-actions/setup-julia@v2
       with:
         version: ${{ matrix.julia-version }}
-    # Simulation-based tests need a built UnetStack 7 distribution (UNET_HOME).
-    # No public UnetStack 7 release is downloadable yet, so CI runs only the
-    # tests that do not need a simulator. Once a release is available, download
-    # and unpack it here, set UNET_HOME, and add a Java setup step.
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: 8
+    - name: Download UnetStack
+      run: |
+        curl -sSL "$UNET_URL" | tar -xz -C "$RUNNER_TEMP"
+        UNET_HOME="$(echo "$RUNNER_TEMP"/unet-*)"
+        test -x "$UNET_HOME/bin/unet"
+        echo "UNET_HOME=$UNET_HOME" >> "$GITHUB_ENV"
     - name: Test
       run: julia test/test.jl
+    - name: Simulation log
+      if: failure()
+      run: cat test/logs/stdout.txt
