@@ -507,7 +507,7 @@ Fjage.@message "org.arl.unet.net.RouteDiscoveryNtf" :INFORM struct RouteDiscover
   link::Union{String,Nothing} = nothing
   reliability::Bool = true
   hops::Int32 = 0
-  route::Union{Vector{Int32},Nothing} = nothing
+  route::Union{Vector{Union{Nothing,Int32}},Nothing} = nothing
 end
 
 export RouteChangeNtf
@@ -531,7 +531,7 @@ end
 export RouteTraceNtf
 Fjage.@message "org.arl.unet.net.RouteTraceNtf" :INFORM struct RouteTraceNtf <: UnetMessage
   to::Int32 = -1
-  trace::Union{Vector{Int32},Nothing} = nothing
+  trace::Union{Vector{Union{Nothing,Int32}},Nothing} = nothing
 end
 
 export DetectionNtf
@@ -826,9 +826,9 @@ end
 export PeerLocationNtf
 Fjage.@message "org.arl.unet.localization.PeerLocationNtf" :INFORM struct PeerLocationNtf <: UnetMessage
   peer::Int32 = -1
-  peerLocation::Union{Vector{Float64},Nothing} = nothing
+  peerLocation::Union{Vector{Union{Nothing,Float64}},Nothing} = nothing
   rxStartTime::Union{Int64,Nothing} = nothing
-  location::Union{Vector{Float64},Nothing} = nothing
+  location::Union{Vector{Union{Nothing,Float64}},Nothing} = nothing
 end
 
 export RangeNtf
